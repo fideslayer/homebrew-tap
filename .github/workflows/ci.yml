@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  formula:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Put Linuxbrew on the PATH
+        if: runner.os == 'Linux'
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+      - name: Tap this checkout
+        run: brew tap fideslayer/tap "$GITHUB_WORKSPACE"
+      - name: Trust the tap
+        run: brew trust fideslayer/tap
+      - name: Audit the formula
+        run: brew audit --strict --online fideslayer/tap/fideslayer
+      - name: Install the formula
+        run: brew install fideslayer/tap/fideslayer
+      - name: Test the installed binary
+        run: brew test fideslayer/tap/fideslayer

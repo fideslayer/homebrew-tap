@@ -1,0 +1,152 @@
+name: Update formula
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-formula
+  cancel-in-progress: false
+
+jobs:
+  render:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.render.outputs.changed }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Read the latest fideslayer/cli release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --repo fideslayer/cli --json tagName --jq .tagName)
+          case "$tag" in
+            v*) ;;
+            *) echo "::error::release tag must start with v: $tag"; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Download and verify the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/release-$TAG"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          cd "$dir"
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu; do
+            gh release download "$TAG" --repo fideslayer/cli \
+              --pattern "fideslayer-$target" --pattern "fideslayer-$target.sha256"
+            shasum -a 256 -c "fideslayer-$target.sha256"
+            gh attestation verify "fideslayer-$target" --repo fideslayer/cli \
+              --signer-workflow fideslayer/cli/.github/workflows/release.yml
+          done
+          echo "RELEASE_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Render the formula
+        id: render
+        run: |
+          set -euo pipefail
+          sha() { awk '{print $1}' "$RELEASE_DIR/fideslayer-$1.sha256"; }
+          scripts/render-formula.sh "${TAG#v}" \
+            "$(sha aarch64-apple-darwin)" \
+            "$(sha x86_64-apple-darwin)" \
+            "$(sha x86_64-unknown-linux-gnu)"
+          if git diff --quiet -- Formula/fideslayer.rb; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Formula already matches $TAG."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.render.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: formula
+          path: Formula/fideslayer.rb
+
+  validate:
+    needs: render
+    if: needs.render.outputs.changed == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: formula
+          path: rendered
+      - name: Put the rendered formula in place and commit it locally
+        env:
+          TAG: ${{ needs.render.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cp rendered/fideslayer.rb Formula/fideslayer.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/fideslayer.rb
+          git commit -q -m "fideslayer ${TAG#v}"
+      - name: Put Linuxbrew on the PATH
+        if: runner.os == 'Linux'
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+      # Homebrew taps only the committed state, so the commit above must exist first.
+      - name: Tap this checkout
+        run: brew tap fideslayer/tap "$GITHUB_WORKSPACE"
+      - name: Trust the tap
+        run: brew trust fideslayer/tap
+      - name: Audit the rendered formula
+        run: brew audit --strict --online fideslayer/tap/fideslayer
+      - name: Install the rendered formula
+        run: brew install fideslayer/tap/fideslayer
+      - name: Test the installed binary
+        run: brew test fideslayer/tap/fideslayer
+
+  publish:
+    needs: [render, validate]
+    if: github.ref == 'refs/heads/main' && needs.render.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: formula
+          path: rendered
+      - name: Commit and push the validated formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.render.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cp rendered/fideslayer.rb Formula/fideslayer.rb
+          if git diff --quiet -- Formula/fideslayer.rb; then
+            echo "Formula already on main."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/fideslayer.rb
+          git commit -q -m "fideslayer ${TAG#v}"
+          git push origin HEAD:main
+          # Pushes made with GITHUB_TOKEN do not start other workflows, so start CI here.
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
