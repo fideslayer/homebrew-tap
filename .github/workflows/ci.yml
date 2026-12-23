@@ -18,8 +18,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Put Linuxbrew on the PATH
+        if: runner.os == 'Linux'
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
       - name: Tap this checkout
         run: brew tap fideslayer/tap "$GITHUB_WORKSPACE"
+      - name: Trust the tap
+        run: brew trust fideslayer/tap
       - name: Audit the formula
         run: brew audit --strict --online fideslayer/tap/fideslayer
       - name: Install the formula
