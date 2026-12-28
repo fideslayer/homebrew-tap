@@ -52,8 +52,7 @@ class Fideslayer < Formula
   end
 
   test do
-    # The CLI prints its usage and exits with status 2 when run without arguments.
-    assert_match "usage: fideslayer hook install", shell_output("#{bin}/fideslayer 2>&1", 2)
+    assert_equal "fideslayer #{version}", shell_output("#{bin}/fideslayer --version").strip
   end
 end
 RUBY
