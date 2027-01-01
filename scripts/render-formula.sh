@@ -44,6 +44,13 @@ class Fideslayer < Formula
       url "${base}/fideslayer-x86_64-unknown-linux-gnu"
       sha256 "$4"
     end
+    on_arm do
+      # There is no Linux ARM asset. Homebrew needs a URL before it can say that the
+      # processor is not supported, so this names the x86_64 asset. It is never installed.
+      url "${base}/fideslayer-x86_64-unknown-linux-gnu"
+      sha256 "$4"
+      depends_on arch: :x86_64
+    end
   end
 
   def install
